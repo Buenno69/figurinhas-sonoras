@@ -1,5 +1,2 @@
-node_modules/
-data/
-public/uploads/*
-!.gitkeep
-.env
+node_modules
+data

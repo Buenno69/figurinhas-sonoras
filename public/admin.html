@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Painel do dono — Figurinhas Sonoras</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <header id="top"></header>
+  <main>
+    <div id="nav"></div>
+
+    <section class="panel" id="login" style="max-width:380px">
+      <label for="pw" style="margin-top:0">Senha do dono</label>
+      <input type="password" id="pw" autocomplete="current-password">
+      <div class="row" style="margin-top:14px"><button class="btn" id="btn-login" type="button">Entrar</button></div>
+      <div id="lmsg" class="msg hidden"></div>
+    </section>
+
+    <section id="panel" class="hidden">
+      <div class="tabs" id="tabs">
+        <button type="button" data-t="ended">Pra postar</button>
+        <button type="button" data-t="voting">Em votação</button>
+        <button type="button" data-t="posted">Postadas</button>
+        <button type="button" data-t="hidden">Ocultas</button>
+      </div>
+      <p class="hint" id="tip"></p>
+      <div class="grid" id="grid"></div>
+      <div class="empty hidden" id="empty">Nada por aqui.</div>
+    </section>
+  </main>
+  <footer id="foot"></footer>
+  <script src="layout.js"></script>
+  <script>
+    let all = [];
+    let tab = 'ended';
+
+    const labels = { ended: 'Pra postar', voting: 'Em votação', posted: 'Postadas', hidden: 'Ocultas' };
+    const tips = {
+      ended: 'Votação encerrada e ainda não postadas, das mais votadas pras menos. Baixe, poste no canal e marque como postada (ela vai pra Galeria).',
+      voting: 'Votação ainda aberta.',
+      posted: 'Já postadas no canal. Aparecem na Galeria.',
+      hidden: 'Ocultas: não aparecem em lugar nenhum.',
+    };
+
+    $('#btn-login').onclick = login;
+    $('#pw').onkeydown = (e) => { if (e.key === 'Enter') login(); };
+
+    async function login() {
+      try {
+        await api('/api/admin/login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: $('#pw').value }),
+        });
+        await load();
+      } catch (e) {
+        const m = $('#lmsg');
+        m.textContent = e.message; m.className = 'msg err';
+      }
+    }
+
+    async function load() {
+      await metaPromise;
+      const d = await api('/api/admin/stickers');
+      all = d.stickers;
+      $('#login').classList.add('hidden');
+      $('#panel').classList.remove('hidden');
+      render();
+    }
+
+    document.querySelectorAll('#tabs button').forEach((b) => {
+      b.onclick = () => { tab = b.dataset.t; render(); };
+    });
+
+    function bucket(s) {
+      if (s.status === 'posted') return 'posted';
+      if (s.status === 'hidden') return 'hidden';
+      return s.open ? 'voting' : 'ended';
+    }
+
+    function render() {
+      document.querySelectorAll('#tabs button').forEach((b) => {
+        const n = all.filter((s) => bucket(s) === b.dataset.t).length;
+        b.classList.toggle('on', b.dataset.t === tab);
+        b.textContent = labels[b.dataset.t] + ' (' + n + ')';
+      });
+      $('#tip').textContent = tips[tab];
+      const items = all.filter((s) => bucket(s) === tab);
+      const grid = $('#grid');
+      grid.innerHTML = '';
+      $('#empty').classList.toggle('hidden', items.length > 0);
+      for (const s of items) grid.append(card(s));
+    }
+
+    async function setStatus(s, status) {
+      await api('/api/admin/' + s.id + '/status', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      await load();
+    }
+
+    function card(s) {
+      const dl = (href, label, name) => el('a', { className: 'btn small ghost', href, download: name, textContent: label });
+      const actions = el('div', { className: 'row' }, dl(s.mp4, '⬇ Vídeo (com som)', 'figurinha-' + s.id + '.mp4'));
+      if (s.webp) actions.append(dl(s.webp, '⬇ WebP', 'figurinha-' + s.id + '.webp'));
+
+      const state = el('div', { className: 'row' });
+      const b = (text, cls, fn) => el('button', { className: 'btn small ' + cls, type: 'button', textContent: text, onclick: fn });
+      if (s.status !== 'posted') state.append(b('✓ Marcar postada', '', () => setStatus(s, 'posted')));
+      if (s.status === 'posted' || s.status === 'hidden') state.append(b('Voltar pra votação', 'ghost', () => setStatus(s, 'voting')));
+      if (s.status !== 'hidden') state.append(b('Ocultar', 'ghost', () => setStatus(s, 'hidden')));
+      state.append(b('Editar', 'ghost', async () => {
+        const title = prompt('Título da figurinha:', s.title);
+        if (title === null) return;
+        const opts = META.categories.map((c) => c.id).join(', ');
+        const category = prompt('Categoria (' + opts + '):', s.category);
+        if (category === null) return;
+        try {
+          await api('/api/admin/' + s.id + '/edit', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, category: category.trim().toLowerCase() }),
+          });
+          await load();
+        } catch (e) { alert(e.message); }
+      }));
+      state.append(b('Excluir', 'danger', async () => {
+        if (!confirm('Excluir essa figurinha de vez?')) return;
+        await api('/api/admin/' + s.id, { method: 'DELETE' });
+        await load();
+      }));
+
+      return stickerCard(s, { timer: true, noCount: true, extra: el('div', { style: 'display:grid;gap:8px' }, actions, state) });
+    }
+
+    // Se já estiver logado (cookie), entra direto.
+    load().catch(() => {});
+  </script>
+</body>
+</html>

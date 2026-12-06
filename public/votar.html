@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Votação — Figurinhas Sonoras</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <header id="top"></header>
+  <main>
+    <div id="nav"></div>
+
+    <p class="lead">As figurinhas enviadas ficam <b style="color:var(--text)">48 horas em votação</b>. As mais votadas saem no canal do WhatsApp com o som e com o @ de quem criou. Um voto por pessoa, por figurinha.</p>
+
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Buscar figurinha…" autocomplete="off">
+      <select id="cat"></select>
+      <select id="sort">
+        <option value="top">Mais votadas</option>
+        <option value="new">Mais recentes</option>
+        <option value="plays">Mais ouvidas</option>
+      </select>
+    </div>
+
+    <div id="msg" class="msg err hidden"></div>
+    <div class="grid" id="grid"></div>
+    <div class="empty hidden" id="empty">
+      Nenhuma figurinha em votação no momento. <a href="criar.html">Crie a primeira!</a>
+    </div>
+  </main>
+  <footer id="foot"></footer>
+  <script src="layout.js"></script>
+  <script>
+    let list = [];
+    fillCategories($('#cat'), 'Todas as categorias').then(load);
+    $('#cat').onchange = render;
+    $('#sort').onchange = render;
+    $('#q').oninput = render;
+
+    async function load() {
+      try {
+        list = (await api('/api/stickers')).stickers;
+        render();
+      } catch (e) {
+        $('#msg').textContent = e.message;
+        $('#msg').classList.remove('hidden');
+      }
+    }
+
+    function render() {
+      const q = $('#q').value.trim().toLowerCase();
+      const cat = $('#cat').value;
+      const sort = $('#sort').value;
+      let items = list.filter((s) =>
+        (!cat || s.category === cat) &&
+        (!q || (s.title || '').toLowerCase().includes(q) || (s.author || '').toLowerCase().includes(q)));
+      items.sort((a, b) => {
+        if (sort === 'new') return b.createdAt - a.createdAt;
+        if (sort === 'plays') return b.plays - a.plays || b.createdAt - a.createdAt;
+        return b.votes - a.votes || b.createdAt - a.createdAt;
+      });
+      const grid = $('#grid');
+      grid.innerHTML = '';
+      for (const s of items) grid.append(stickerCard(s, { onVote: render, timer: true }));
+      $('#empty').classList.toggle('hidden', items.length > 0);
+    }
+  </script>
+</body>
+</html>

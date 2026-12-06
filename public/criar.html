@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Criar figurinha — Figurinhas Sonoras</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+</head>
+<body>
+  <header id="top"></header>
+  <main>
+    <div id="nav"></div>
+
+    <div class="form">
+      <!-- Passo 1: vídeo -->
+      <section id="step1">
+        <div class="tabs">
+          <button type="button" id="tab-link" class="on">Colar link</button>
+          <button type="button" id="tab-file">Enviar arquivo</button>
+        </div>
+        <div id="box-link">
+          <label for="link" style="margin-top:0">Link do vídeo (TikTok, Reels ou Shorts)</label>
+          <input type="url" id="link" placeholder="https://www.tiktok.com/..." autocomplete="off">
+        </div>
+        <div id="box-file" class="hidden">
+          <label for="file" style="margin-top:0">Arquivo de vídeo</label>
+          <input type="file" id="file" accept="video/*">
+          <div class="hint">Até 100 MB.</div>
+        </div>
+        <p class="hint" style="margin:12px 0">O vídeo é carregado aqui mesmo, sem ninguém precisar baixar nada. O trecho da figurinha tem no máximo <span id="maxclip">10</span> segundos.</p>
+        <button class="btn block" id="btn-load" type="button">Carregar vídeo</button>
+        <div id="msg1" class="msg hidden"></div>
+      </section>
+
+      <!-- Passo 2: editor -->
+      <section class="hidden" id="step2">
+        <div class="stage" id="stage">
+          <video id="video" playsinline controls preload="auto"></video>
+          <div class="crop" id="crop"></div>
+        </div>
+        <div class="hint" style="text-align:center;margin-top:8px">A área com moldura verde é o que vira figurinha (quadrada).</div>
+
+        <label for="start">Início do trecho: <span id="start-label">0.0s</span></label>
+        <input type="range" id="start" min="0" max="10" step="0.1" value="0">
+
+        <label for="len">Duração</label>
+        <select id="len"></select>
+
+        <label for="off"><span id="off-title">Enquadramento</span></label>
+        <input type="range" id="off" min="0" max="100" step="1" value="50">
+
+        <div class="row" style="margin-top:14px">
+          <button class="btn ghost" id="btn-preview" type="button">▶ Ver trecho com som</button>
+        </div>
+
+        <label for="title">Título da figurinha</label>
+        <input type="text" id="title" placeholder="Ex.: Arreia a mão na minha cara" maxlength="60" autocomplete="off">
+
+        <label for="author">Seu @ (Instagram ou nome)</label>
+        <input type="text" id="author" placeholder="seuperfil" maxlength="31" autocomplete="off">
+
+        <label for="cat">Categoria</label>
+        <select id="cat"></select>
+
+        <div class="row" style="margin-top:20px">
+          <button class="btn" id="btn-submit" type="button" style="flex:1">Enviar para votação</button>
+          <button class="btn ghost" id="btn-back" type="button">Trocar vídeo</button>
+        </div>
+        <div id="msg2" class="msg hidden"></div>
+      </section>
+
+      <!-- Passo 3: pronto -->
+      <section class="panel hidden" id="step3">
+        <h2>Enviada! 🎉</h2>
+        <p class="lead">Sua figurinha já está na votação por 48 horas. Quanto mais gente votar, maior a chance de sair no canal.</p>
+        <div class="stage" style="max-width:260px;margin-bottom:16px"><video id="done-video" playsinline controls loop></video></div>
+        <div class="row">
+          <a class="btn" href="votar.html">Ir para a votação</a>
+          <button class="btn ghost" id="btn-again" type="button">Criar outra</button>
+        </div>
+      </section>
+    </div>
+  </main>
+  <footer id="foot"></footer>
+  <script src="layout.js"></script>
+  <script>
+    let mode = 'link';
+    let src = null;
+    let looping = false;
+    let maxClip = 10;
+
+    const video = $('#video'), stage = $('#stage'), crop = $('#crop');
+    const startR = $('#start'), lenS = $('#len'), offR = $('#off');
+
+    fillCategories($('#cat'));
+    metaPromise.then((m) => { maxClip = m.maxClip; $('#maxclip').textContent = m.maxClip; });
+
+    function show(id, on) { $(id).classList.toggle('hidden', !on); }
+    function msg(id, text, kind) {
+      const m = $(id);
+      m.textContent = text || '';
+      m.className = 'msg' + (kind ? ' ' + kind : '') + (text ? '' : ' hidden');
+    }
+
+    $('#tab-link').onclick = () => setMode('link');
+    $('#tab-file').onclick = () => setMode('file');
+    function setMode(m) {
+      mode = m;
+      $('#tab-link').classList.toggle('on', m === 'link');
+      $('#tab-file').classList.toggle('on', m === 'file');
+      show('#box-link', m === 'link');
+      show('#box-file', m === 'file');
+      msg('#msg1', '');
+    }
+
+    $('#btn-load').onclick = async () => {
+      const fd = new FormData();
+      if (mode === 'link') {
+        const l = $('#link').value.trim();
+        if (!l) return msg('#msg1', 'Cole o link do vídeo primeiro.', 'err');
+        fd.append('link', l);
+      } else {
+        const f = $('#file').files[0];
+        if (!f) return msg('#msg1', 'Escolha um vídeo primeiro.', 'err');
+        fd.append('video', f);
+      }
+      $('#btn-load').disabled = true;
+      msg('#msg1', 'Carregando o vídeo… pode levar alguns segundos.');
+      try {
+        src = await api('/api/prepare', { method: 'POST', body: fd });
+        openEditor();
+      } catch (e) {
+        msg('#msg1', e.message, 'err');
+      } finally {
+        $('#btn-load').disabled = false;
+      }
+    };
+
+    function openEditor() {
+      show('#step1', false);
+      show('#step2', true);
+      msg('#msg2', '');
+      video.src = '/api/source/' + src.id;
+      video.load();
+      const portrait = src.height > src.width;
+      $('#off-title').textContent = src.width === src.height
+        ? 'Enquadramento'
+        : (portrait ? 'Enquadramento (cima ↔ baixo)' : 'Enquadramento (esquerda ↔ direita)');
+      offR.value = 50;
+      offR.disabled = src.width === src.height;
+
+      const maxLen = Math.max(1, Math.min(maxClip, Math.floor(src.duration)));
+      lenS.innerHTML = '';
+      for (let i = 1; i <= maxLen; i++) lenS.append(el('option', { value: i, textContent: i + ' s' }));
+      lenS.value = Math.min(6, maxLen);
+      startR.value = 0;
+      syncRanges();
+    }
+
+    function syncRanges() {
+      const len = Number(lenS.value);
+      const maxStart = Math.max(0, src.duration - len - 0.05);
+      startR.max = maxStart.toFixed(1);
+      if (Number(startR.value) > maxStart) startR.value = maxStart.toFixed(1);
+      $('#start-label').textContent = Number(startR.value).toFixed(1) + 's';
+      placeCrop();
+    }
+
+    function placeCrop() {
+      const W = video.clientWidth, H = video.clientHeight;
+      if (!W || !H) return;
+      const side = Math.min(W, H);
+      const off = Number(offR.value) / 100;
+      const vx = (stage.clientWidth - W) / 2;
+      crop.style.width = side + 'px';
+      crop.style.height = side + 'px';
+      crop.style.left = (vx + (W - side) * off * (W > H ? 1 : 0)) + 'px';
+      crop.style.top = ((H - side) * off * (H > W ? 1 : 0)) + 'px';
+    }
+
+    video.addEventListener('loadedmetadata', placeCrop);
+    video.addEventListener('resize', placeCrop);
+    window.addEventListener('resize', placeCrop);
+    offR.oninput = placeCrop;
+    lenS.onchange = syncRanges;
+    startR.oninput = () => {
+      syncRanges();
+      video.currentTime = Number(startR.value);
+    };
+
+    $('#btn-preview').onclick = () => {
+      looping = true;
+      video.currentTime = Number(startR.value);
+      video.muted = false;
+      video.play().catch(() => {});
+    };
+    video.addEventListener('timeupdate', () => {
+      if (!looping) return;
+      const end = Number(startR.value) + Number(lenS.value);
+      if (video.currentTime >= end) video.currentTime = Number(startR.value);
+    });
+    video.addEventListener('pause', () => { if (!video.seeking) looping = false; });
+
+    $('#btn-back').onclick = reset;
+    $('#btn-again').onclick = () => { $('#title').value = ''; reset(); };
+    function reset() {
+      looping = false;
+      video.pause();
+      src = null;
+      show('#step2', false);
+      show('#step3', false);
+      show('#step1', true);
+      msg('#msg1', '');
+    }
+
+    $('#btn-submit').onclick = async () => {
+      if ($('#title').value.trim().length < 2) return msg('#msg2', 'Dê um título pra figurinha.', 'err');
+      looping = false;
+      video.pause();
+      $('#btn-submit').disabled = true;
+      msg('#msg2', 'Criando a figurinha… isso pode levar uns segundos.');
+      try {
+        const out = await api('/api/submit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: src.id,
+            start: Number(startR.value),
+            duration: Number(lenS.value),
+            offset: Number(offR.value) / 100,
+            title: $('#title').value,
+            author: $('#author').value,
+            category: $('#cat').value,
+          }),
+        });
+        show('#step2', false);
+        show('#step3', true);
+        const dv = $('#done-video');
+        dv.src = out.mp4;
+        dv.poster = out.thumb;
+      } catch (e) {
+        msg('#msg2', e.message, 'err');
+      } finally {
+        $('#btn-submit').disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>
