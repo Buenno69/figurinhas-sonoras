@@ -1,2 +1,6 @@
-node_modules
-data
+node_modules/
+data/
+public/uploads/*
+!public/uploads/.gitkeep
+!public/uploads/arreia-a-mao-na-minha-cara.mp4
+.env
