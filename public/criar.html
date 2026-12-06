@@ -35,24 +35,39 @@
 
       <!-- Passo 2: editor -->
       <section class="hidden" id="step2">
-        <div class="stage" id="stage">
-          <video id="video" playsinline controls preload="auto"></video>
-          <div class="crop" id="crop"></div>
+        <div class="preview" id="stage">
+          <canvas id="cv" width="720" height="720"></canvas>
+          <div class="tap" id="tap">▶</div>
         </div>
-        <div class="hint" style="text-align:center;margin-top:8px">A área com moldura verde é o que vira figurinha (quadrada).</div>
+        <div class="hint" style="text-align:center;margin-top:8px" id="cv-hint">Toque na imagem pra ouvir. É assim que a figurinha vai ficar.</div>
+        <video id="video" playsinline preload="auto" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none"></video>
 
-        <label for="start">Início do trecho: <span id="start-label">0.0s</span></label>
+        <label>Enquadramento</label>
+        <div class="seg" id="seg">
+          <button type="button" data-m="auto" class="on">Foco automático</button>
+          <button type="button" data-m="fill">Preencher</button>
+          <button type="button" data-m="fit">Vídeo inteiro</button>
+        </div>
+        <div class="hint" id="mode-hint"></div>
+
+        <div id="grp-zoom">
+          <label for="zoom" class="rangeline" style="margin-bottom:6px">Zoom <span id="zoom-label">1.0x</span></label>
+          <input type="range" id="zoom" min="1" max="3" step="0.05" value="1">
+        </div>
+
+        <div id="grp-pos" class="hidden">
+          <label for="px" class="rangeline" style="margin-bottom:6px">Posição horizontal <span id="px-note"></span></label>
+          <input type="range" id="px" min="0" max="100" step="1" value="50">
+          <label for="py" class="rangeline" style="margin-bottom:6px">Posição vertical <span id="py-note"></span></label>
+          <input type="range" id="py" min="0" max="100" step="1" value="50">
+          <div class="hint">Você também pode arrastar a imagem.</div>
+        </div>
+
+        <label for="start">Trecho: começa em <span id="start-label">0.0s</span></label>
         <input type="range" id="start" min="0" max="10" step="0.1" value="0">
 
-        <label for="len">Duração</label>
+        <label for="len">Duração do trecho</label>
         <select id="len"></select>
-
-        <label for="off"><span id="off-title">Enquadramento</span></label>
-        <input type="range" id="off" min="0" max="100" step="1" value="50">
-
-        <div class="row" style="margin-top:14px">
-          <button class="btn ghost" id="btn-preview" type="button">▶ Ver trecho com som</button>
-        </div>
 
         <label for="title">Título da figurinha</label>
         <input type="text" id="title" placeholder="Ex.: Arreia a mão na minha cara" maxlength="60" autocomplete="off">
@@ -74,7 +89,7 @@
       <section class="panel hidden" id="step3">
         <h2>Enviada! 🎉</h2>
         <p class="lead">Sua figurinha já está na votação por 48 horas. Quanto mais gente votar, maior a chance de sair no canal.</p>
-        <div class="stage" style="max-width:260px;margin-bottom:16px"><video id="done-video" playsinline controls loop></video></div>
+        <div class="preview" style="max-width:260px;margin-bottom:16px"><video id="done-video" playsinline controls loop style="width:100%;height:100%;object-fit:cover"></video></div>
         <div class="row">
           <a class="btn" href="votar.html">Ir para a votação</a>
           <button class="btn ghost" id="btn-again" type="button">Criar outra</button>
@@ -87,14 +102,23 @@
   <script>
     let mode = 'link';
     let src = null;
-    let looping = false;
     let maxClip = 10;
+    let maxZoom = 3;
+    // Estado do enquadramento (igual ao que o servidor usa pra gerar a figurinha)
+    const st = { mode: 'auto', zoom: 1, x: 0.5, y: 0.5 };
+    let playing = false;
 
-    const video = $('#video'), stage = $('#stage'), crop = $('#crop');
-    const startR = $('#start'), lenS = $('#len'), offR = $('#off');
+    const video = $('#video'), cv = $('#cv'), ctx = cv.getContext('2d'), tap = $('#tap');
+    const startR = $('#start'), lenS = $('#len'), zoomR = $('#zoom'), pxR = $('#px'), pyR = $('#py');
+    const C = cv.width;
 
     fillCategories($('#cat'));
-    metaPromise.then((m) => { maxClip = m.maxClip; $('#maxclip').textContent = m.maxClip; });
+    metaPromise.then((m) => {
+      maxClip = m.maxClip;
+      maxZoom = m.maxZoom || 3;
+      zoomR.max = maxZoom;
+      $('#maxclip').textContent = m.maxClip;
+    });
 
     function show(id, on) { $(id).classList.toggle('hidden', !on); }
     function msg(id, text, kind) {
@@ -103,6 +127,7 @@
       m.className = 'msg' + (kind ? ' ' + kind : '') + (text ? '' : ' hidden');
     }
 
+    // ---------- passo 1 ----------
     $('#tab-link').onclick = () => setMode('link');
     $('#tab-file').onclick = () => setMode('file');
     function setMode(m) {
@@ -137,25 +162,162 @@
       }
     };
 
+    // ---------- prévia (desenha exatamente o recorte que o servidor vai fazer) ----------
+    function draw() {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw || !vh) return;
+      ctx.clearRect(0, 0, C, C);
+      if (st.mode === 'fit') {
+        // fundo: o próprio vídeo, ampliado e desfocado
+        const cover = Math.max(C / vw, C / vh) * 1.15;
+        ctx.save();
+        try { ctx.filter = 'blur(16px)'; } catch { /* navegador sem filter */ }
+        ctx.drawImage(video, (C - vw * cover) / 2, (C - vh * cover) / 2, vw * cover, vh * cover);
+        ctx.restore();
+        ctx.fillStyle = 'rgba(0,0,0,.25)';
+        ctx.fillRect(0, 0, C, C);
+        const k = Math.min(C / vw, C / vh);
+        ctx.drawImage(video, (C - vw * k) / 2, (C - vh * k) / 2, vw * k, vh * k);
+      } else {
+        const s = Math.min(vw, vh) / st.zoom;
+        ctx.drawImage(video, (vw - s) * st.x, (vh - s) * st.y, s, s, 0, 0, C, C);
+      }
+    }
+
+    function loop() {
+      if (!playing) return;
+      const a = Number(startR.value), b = a + Number(lenS.value);
+      if (video.currentTime >= b || video.ended) video.currentTime = a;
+      draw();
+      requestAnimationFrame(loop);
+    }
+    function play() {
+      playing = true;
+      tap.classList.add('hide');
+      video.currentTime = Number(startR.value);
+      video.muted = false;
+      video.play().then(() => requestAnimationFrame(loop)).catch(() => { playing = false; tap.classList.remove('hide'); });
+    }
+    function stop() {
+      playing = false;
+      video.pause();
+      tap.classList.remove('hide');
+    }
+    cv.onclick = () => { if (dragMoved) return; playing ? stop() : play(); };
+    video.addEventListener('seeked', () => { if (!playing) draw(); });
+    video.addEventListener('loadeddata', draw);
+
+    // ---------- arrastar a imagem pra posicionar ----------
+    let drag = null, dragMoved = false;
+    cv.addEventListener('pointerdown', (e) => {
+      if (st.mode === 'fit') return;
+      drag = { x: e.clientX, y: e.clientY, fx: st.x, fy: st.y };
+      dragMoved = false;
+      cv.setPointerCapture(e.pointerId);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!dragMoved && Math.hypot(dx, dy) < 6) return;
+      dragMoved = true;
+      if (st.mode === 'auto') setEnq('fill');
+      const vw = video.videoWidth, vh = video.videoHeight;
+      const s = Math.min(vw, vh) / st.zoom;
+      const box = cv.getBoundingClientRect();
+      const perPx = s / box.width; // pixels do vídeo por pixel da tela
+      if (vw - s > 1) st.x = Math.min(1, Math.max(0, drag.fx - (dx * perPx) / (vw - s)));
+      if (vh - s > 1) st.y = Math.min(1, Math.max(0, drag.fy - (dy * perPx) / (vh - s)));
+      syncControls();
+      if (!playing) draw();
+    });
+    const endDrag = () => { drag = null; setTimeout(() => { dragMoved = false; }, 0); };
+    cv.addEventListener('pointerup', endDrag);
+    cv.addEventListener('pointercancel', endDrag);
+
+    // ---------- enquadramento ----------
+    const hints = {
+      auto: 'Escolhe sozinho a parte do vídeo com mais movimento e detalhe. Não reconhece rostos.',
+      fill: 'Você escolhe qual parte do vídeo fica na figurinha quadrada.',
+      fit: 'Mostra o vídeo inteiro, sem cortar, com o fundo desfocado.',
+    };
+
+    function setEnq(m) {
+      st.mode = m;
+      document.querySelectorAll('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.m === m));
+      $('#mode-hint').textContent = hints[m];
+      show('#grp-zoom', m !== 'fit');
+      show('#grp-pos', m === 'fill');
+      cv.classList.toggle('fit', m === 'fit');
+      $('#cv-hint').textContent = m === 'fit'
+        ? 'Toque na imagem pra ouvir. É assim que a figurinha vai ficar.'
+        : 'Toque na imagem pra ouvir. Arraste pra mudar o enquadramento.';
+      syncControls();
+      if (m === 'auto') queueAuto();
+      if (!playing) draw();
+    }
+    document.querySelectorAll('#seg button').forEach((b) => { b.onclick = () => setEnq(b.dataset.m); });
+
+    function syncControls() {
+      zoomR.value = st.zoom;
+      $('#zoom-label').textContent = st.zoom.toFixed(1) + 'x';
+      pxR.value = Math.round(st.x * 100);
+      pyR.value = Math.round(st.y * 100);
+      const vw = video.videoWidth || 1, vh = video.videoHeight || 1;
+      const s = Math.min(vw, vh) / st.zoom;
+      const freeX = vw - s > 1, freeY = vh - s > 1;
+      pxR.disabled = !freeX;
+      pyR.disabled = !freeY;
+      $('#px-note').textContent = freeX ? '' : '(já cabe tudo)';
+      $('#py-note').textContent = freeY ? '' : '(já cabe tudo)';
+    }
+
+    zoomR.oninput = () => { st.zoom = Number(zoomR.value); syncControls(); if (!playing) draw(); };
+    zoomR.onchange = () => queueAuto();
+    pxR.oninput = () => { st.x = Number(pxR.value) / 100; if (!playing) draw(); };
+    pyR.oninput = () => { st.y = Number(pyR.value) / 100; if (!playing) draw(); };
+
+    // Foco automático (pede pro servidor analisar o trecho escolhido)
+    let afTimer = null, afSeq = 0;
+    function queueAuto() {
+      if (st.mode !== 'auto' || !src) return;
+      clearTimeout(afTimer);
+      $('#mode-hint').textContent = 'Analisando o trecho…';
+      afTimer = setTimeout(runAuto, 400);
+    }
+    async function runAuto() {
+      const seq = ++afSeq;
+      try {
+        const r = await api('/api/autofocus', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: src.id, start: Number(startR.value), duration: Number(lenS.value), zoom: st.zoom }),
+        });
+        if (seq !== afSeq || st.mode !== 'auto') return;
+        st.x = r.x; st.y = r.y;
+        $('#mode-hint').textContent = hints.auto;
+        syncControls();
+        if (!playing) draw();
+      } catch {
+        if (seq === afSeq && st.mode === 'auto') $('#mode-hint').textContent = 'Não consegui analisar, usei o centro. Você pode ajustar em "Preencher".';
+      }
+    }
+
+    // ---------- trecho ----------
     function openEditor() {
       show('#step1', false);
       show('#step2', true);
       msg('#msg2', '');
+      stop();
       video.src = '/api/source/' + src.id;
       video.load();
-      const portrait = src.height > src.width;
-      $('#off-title').textContent = src.width === src.height
-        ? 'Enquadramento'
-        : (portrait ? 'Enquadramento (cima ↔ baixo)' : 'Enquadramento (esquerda ↔ direita)');
-      offR.value = 50;
-      offR.disabled = src.width === src.height;
 
       const maxLen = Math.max(1, Math.min(maxClip, Math.floor(src.duration)));
       lenS.innerHTML = '';
       for (let i = 1; i <= maxLen; i++) lenS.append(el('option', { value: i, textContent: i + ' s' }));
       lenS.value = Math.min(6, maxLen);
       startR.value = 0;
+      st.zoom = 1; st.x = 0.5; st.y = 0.5;
       syncRanges();
+      setEnq('auto');
     }
 
     function syncRanges() {
@@ -164,49 +326,21 @@
       startR.max = maxStart.toFixed(1);
       if (Number(startR.value) > maxStart) startR.value = maxStart.toFixed(1);
       $('#start-label').textContent = Number(startR.value).toFixed(1) + 's';
-      placeCrop();
     }
-
-    function placeCrop() {
-      const W = video.clientWidth, H = video.clientHeight;
-      if (!W || !H) return;
-      const side = Math.min(W, H);
-      const off = Number(offR.value) / 100;
-      const vx = (stage.clientWidth - W) / 2;
-      crop.style.width = side + 'px';
-      crop.style.height = side + 'px';
-      crop.style.left = (vx + (W - side) * off * (W > H ? 1 : 0)) + 'px';
-      crop.style.top = ((H - side) * off * (H > W ? 1 : 0)) + 'px';
-    }
-
-    video.addEventListener('loadedmetadata', placeCrop);
-    video.addEventListener('resize', placeCrop);
-    window.addEventListener('resize', placeCrop);
-    offR.oninput = placeCrop;
-    lenS.onchange = syncRanges;
+    lenS.onchange = () => { syncRanges(); queueAuto(); };
     startR.oninput = () => {
       syncRanges();
+      if (playing) stop();
       video.currentTime = Number(startR.value);
     };
+    startR.onchange = () => queueAuto();
+    video.addEventListener('loadedmetadata', syncControls);
 
-    $('#btn-preview').onclick = () => {
-      looping = true;
-      video.currentTime = Number(startR.value);
-      video.muted = false;
-      video.play().catch(() => {});
-    };
-    video.addEventListener('timeupdate', () => {
-      if (!looping) return;
-      const end = Number(startR.value) + Number(lenS.value);
-      if (video.currentTime >= end) video.currentTime = Number(startR.value);
-    });
-    video.addEventListener('pause', () => { if (!video.seeking) looping = false; });
-
+    // ---------- trocar vídeo / criar outra ----------
     $('#btn-back').onclick = reset;
     $('#btn-again').onclick = () => { $('#title').value = ''; reset(); };
     function reset() {
-      looping = false;
-      video.pause();
+      stop();
       src = null;
       show('#step2', false);
       show('#step3', false);
@@ -214,10 +348,10 @@
       msg('#msg1', '');
     }
 
+    // ---------- enviar ----------
     $('#btn-submit').onclick = async () => {
       if ($('#title').value.trim().length < 2) return msg('#msg2', 'Dê um título pra figurinha.', 'err');
-      looping = false;
-      video.pause();
+      stop();
       $('#btn-submit').disabled = true;
       msg('#msg2', 'Criando a figurinha… isso pode levar uns segundos.');
       try {
@@ -228,7 +362,10 @@
             id: src.id,
             start: Number(startR.value),
             duration: Number(lenS.value),
-            offset: Number(offR.value) / 100,
+            mode: st.mode === 'fit' ? 'fit' : 'fill',
+            zoom: st.mode === 'fit' ? 1 : st.zoom,
+            x: st.x,
+            y: st.y,
             title: $('#title').value,
             author: $('#author').value,
             category: $('#cat').value,

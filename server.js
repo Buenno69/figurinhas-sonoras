@@ -1,364 +1,597 @@
-// Figurinhas Sonoras — servidor real (Node.js + Express + SQLite embutido do Node)
-// Banco: SQLite (node:sqlite, sem dependência nativa). Uploads em disco (public/uploads).
-// Rode com: npm install && npm start
-// Variáveis de ambiente:
-//   PORT            porta do servidor (padrão 3000)
-//   OWNER_PIN       PIN do painel do dono (padrão: 1234 — TROQUE antes de publicar!)
-//   DATABASE_PATH   caminho do banco (padrão: ./data/figurinhas.db)
-//   UPLOAD_DIR      pasta de uploads (padrão: ./public/uploads)
 'use strict';
-const path = require('path');
-const fs = require('fs');
-const crypto = require('crypto');
+/**
+ * Figurinhas Sonoras — site público para criar e votar figurinhas com som.
+ * Express + SQLite (node:sqlite) + ffmpeg + yt-dlp.
+ */
 const express = require('express');
 const multer = require('multer');
 const { DatabaseSync } = require('node:sqlite');
+const { execFile } = require('node:child_process');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const fs = require('node:fs');
 
-const PORT = parseInt(process.env.PORT || '3000', 10);
-const OWNER_PIN = process.env.OWNER_PIN || '1234';
-const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'data', 'figurinhas.db');
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'public', 'uploads');
+// ---------- Configuração ----------
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const TMP_DIR = path.join(DATA_DIR, 'tmp');
+const OUT_DIR = path.join(DATA_DIR, 'out');
+const VOTING_HOURS = Number(process.env.VOTING_HOURS) || 48;
+const MAX_CLIP_SECONDS = 10;
+const MAX_UPLOAD_MB = 100;
+const MAX_ZOOM = 3;
 
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const CATEGORIES = [
+  { id: 'meme', label: 'Meme' },
+  { id: 'bordao', label: 'Bordão' },
+  { id: 'novela', label: 'Novela' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'futebol', label: 'Futebol' },
+  { id: 'bicho', label: 'Bicho' },
+  { id: 'trend', label: 'Trend' },
+  { id: 'outro', label: 'Outro' },
+];
+const CATEGORY_IDS = CATEGORIES.map((c) => c.id);
 
-const db = new DatabaseSync(DB_PATH);
+fs.mkdirSync(TMP_DIR, { recursive: true });
+fs.mkdirSync(OUT_DIR, { recursive: true });
+
+let ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
+if (!ADMIN_PASSWORD) {
+  ADMIN_PASSWORD = crypto.randomBytes(5).toString('hex');
+  console.log(`\n[admin] ADMIN_PASSWORD não definida. Senha temporária: ${ADMIN_PASSWORD}\n`);
+}
+
+// ---------- Banco ----------
+const db = new DatabaseSync(path.join(DATA_DIR, 'figurinhas.db'));
 db.exec(`
-CREATE TABLE IF NOT EXISTS settings (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS stickers (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,
-  creator_handle TEXT NOT NULL DEFAULT '',
-  category TEXT NOT NULL DEFAULT 'outro',
-  framing TEXT NOT NULL DEFAULT 'quadrado',
-  source_url TEXT NOT NULL DEFAULT '',
-  file_path TEXT NOT NULL DEFAULT '',
-  mime_type TEXT NOT NULL DEFAULT '',
-  start_sec REAL NOT NULL DEFAULT 0,
-  end_sec REAL NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'voting',
-  priority INTEGER NOT NULL DEFAULT 0,
-  priority_status TEXT NOT NULL DEFAULT 'none',
-  votes INTEGER NOT NULL DEFAULT 0,
-  plays INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  vote_ends_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS votes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  sticker_id INTEGER NOT NULL,
-  voter_key TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  UNIQUE(sticker_id, voter_key)
-);
-CREATE INDEX IF NOT EXISTS idx_stickers_status ON stickers(status);
-CREATE INDEX IF NOT EXISTS idx_votes_sticker ON votes(sticker_id);
+  CREATE TABLE IF NOT EXISTS stickers (
+    id TEXT PRIMARY KEY,
+    author TEXT NOT NULL DEFAULT '',
+    has_webp INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'voting',
+    votes INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS votes (
+    sticker_id TEXT NOT NULL,
+    voter TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (sticker_id, voter)
+  );
 `);
-// Migração de colunas novas (bancos antigos não as têm): link da
-// postagem no canal, contador de compartilhamentos e data de publicação.
-for (const col of [
-  "ALTER TABLE stickers ADD COLUMN channel_post_url TEXT NOT NULL DEFAULT ''",
-  'ALTER TABLE stickers ADD COLUMN shares INTEGER NOT NULL DEFAULT 0',
-  'ALTER TABLE stickers ADD COLUMN published_at INTEGER',
-]) {
-  try { db.exec(col); } catch { /* coluna já existe */ }
+// Migrações (seguras para bancos criados pela versão anterior)
+{
+  const cols = db.prepare('PRAGMA table_info(stickers)').all().map((c) => c.name);
+  if (!cols.includes('title')) db.exec("ALTER TABLE stickers ADD COLUMN title TEXT NOT NULL DEFAULT ''");
+  if (!cols.includes('category')) db.exec("ALTER TABLE stickers ADD COLUMN category TEXT NOT NULL DEFAULT 'outro'");
+  if (!cols.includes('plays')) db.exec('ALTER TABLE stickers ADD COLUMN plays INTEGER NOT NULL DEFAULT 0');
 }
 
-const DEFAULT_SETTINGS = {
-  channelUrl: 'https://whatsapp.com/channel/0029Vb9WRbGFCCoSPksdaJ28',
-  instagramHandle: 'mattheus_bueno',
-  priorityPrice: 'R$ 1,99',
-  pixKey: 'charutinhoxd6@gmail.com',
-  siteName: 'Figurinhas Sonoras',
-};
-function getSetting(key) {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-  if (row) return row.value;
-  return DEFAULT_SETTINGS[key] ?? '';
+// ---------- Utilidades ----------
+const ID_RE = /^[a-f0-9]{12,16}$/;
+
+function run(cmd, args, timeout = 120000) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout, maxBuffer: 20 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        err.stderr = stderr;
+        return reject(err);
+      }
+      resolve(stdout);
+    });
+  });
 }
-function setSetting(key, value) {
-  db.prepare('INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .run(key, String(value ?? ''));
+
+// Uma fila só pro ffmpeg, pra o servidor não engasgar com vários envios ao mesmo tempo.
+let chain = Promise.resolve();
+function enqueue(fn) {
+  const p = chain.then(() => fn());
+  chain = p.catch(() => {});
+  return p;
 }
-for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-  if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(k)) setSetting(k, v);
+
+async function probe(file) {
+  const out = await run('ffprobe', [
+    '-v', 'error', '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height:format=duration',
+    '-of', 'json', file,
+  ], 20000);
+  const j = JSON.parse(out);
+  return {
+    duration: Number(j.format.duration),
+    width: j.streams[0].width,
+    height: j.streams[0].height,
+  };
 }
-function getAllSettings() {
+
+async function normalize(input, output) {
+  await run('ffmpeg', [
+    '-y', '-i', input, '-t', '180',
+    '-vf', "scale=-2:'min(720,ih)'",
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '96k',
+    '-movflags', '+faststart', output,
+  ], 240000);
+}
+
+function runBuf(cmd, args, timeout = 60000) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout, maxBuffer: 50 * 1024 * 1024, encoding: 'buffer' }, (err, stdout, stderr) => {
+      if (err) {
+        err.stderr = stderr;
+        return reject(err);
+      }
+      resolve(stdout);
+    });
+  });
+}
+
+/**
+ * Filtro de enquadramento (sempre gera 512x512).
+ *  - fill: recorta um quadrado do vídeo. zoom 1 = maior quadrado possível; zoom maior aproxima.
+ *          x e y (0 a 1) dizem em que ponto do vídeo o recorte fica.
+ *  - fit:  mostra o vídeo inteiro no meio, com o próprio vídeo desfocado de fundo.
+ */
+function buildVf({ mode, zoom, x, y }) {
+  if (mode === 'fit') {
+    return 'split=2[bg][fg];'
+      + '[bg]scale=512:512:force_original_aspect_ratio=increase,crop=512:512,boxblur=20:5[b];'
+      + '[fg]scale=512:512:force_original_aspect_ratio=decrease[f];'
+      + '[b][f]overlay=(W-w)/2:(H-h)/2,format=yuv420p';
+  }
+  const z = zoom.toFixed(3);
+  return `crop=w='min(iw,ih)/${z}':h='min(iw,ih)/${z}':x='(iw-ow)*${x.toFixed(3)}':y='(ih-oh)*${y.toFixed(3)}',scale=512:512:flags=lanczos`;
+}
+
+/**
+ * Foco automático: olha alguns quadros do trecho e escolhe a janela quadrada com mais
+ * detalhe e movimento (com uma leve preferência pelo centro). Não reconhece rostos.
+ */
+async function autoFocus(src, start, duration, zoom, info) {
+  const AW = 96;
+  const AH = Math.max(8, Math.round((info.height * AW) / info.width / 2) * 2);
+  const FRAMES = 8;
+  const buf = await runBuf('ffmpeg', [
+    '-v', 'error', '-ss', start.toFixed(2), '-t', duration.toFixed(2), '-i', src,
+    '-vf', `fps=${(FRAMES / duration).toFixed(3)},scale=${AW}:${AH},format=gray`,
+    '-f', 'rawvideo', '-',
+  ], 60000);
+  const fsz = AW * AH;
+  const n = Math.floor(buf.length / fsz);
+  if (n < 1) return { x: 0.5, y: 0.5 };
+
+  const energy = new Float64Array(fsz);
+  for (let f = 0; f < n; f++) {
+    const o = f * fsz;
+    for (let yy = 1; yy < AH - 1; yy++) {
+      for (let xx = 1; xx < AW - 1; xx++) {
+        const i = yy * AW + xx;
+        let e = Math.abs(buf[o + i + 1] - buf[o + i - 1]) + Math.abs(buf[o + i + AW] - buf[o + i - AW]);
+        if (f > 0) e += 2 * Math.abs(buf[o + i] - buf[o - fsz + i]);
+        energy[i] += e;
+      }
+    }
+  }
+
+  // Soma por área (tabela integral) pra avaliar cada janela rapidamente
+  const SW = AW + 1;
+  const sat = new Float64Array(SW * (AH + 1));
+  for (let yy = 1; yy <= AH; yy++) {
+    for (let xx = 1; xx <= AW; xx++) {
+      sat[yy * SW + xx] = energy[(yy - 1) * AW + (xx - 1)] + sat[(yy - 1) * SW + xx] + sat[yy * SW + xx - 1] - sat[(yy - 1) * SW + xx - 1];
+    }
+  }
+  const rect = (px, py, s) => sat[(py + s) * SW + px + s] - sat[py * SW + px + s] - sat[(py + s) * SW + px] + sat[py * SW + px];
+
+  const s = Math.max(2, Math.floor(Math.min(AW, AH) / zoom));
+  const maxX = AW - s;
+  const maxY = AH - s;
+  let best = -1;
+  let bx = maxX / 2;
+  let by = maxY / 2;
+  for (let py = 0; py <= maxY; py++) {
+    for (let px = 0; px <= maxX; px++) {
+      const cx = maxX > 0 ? px / maxX - 0.5 : 0;
+      const cy = maxY > 0 ? py / maxY - 0.5 : 0;
+      const score = rect(px, py, s) * (1 - 0.3 * Math.min(1, Math.hypot(cx, cy) * 1.4142));
+      if (score > best) { best = score; bx = px; by = py; }
+    }
+  }
+  return { x: maxX > 0 ? bx / maxX : 0.5, y: maxY > 0 ? by / maxY : 0.5 };
+}
+
+function cleanAuthor(s) {
+  return String(s || '').replace(/^@+/, '').replace(/[^A-Za-z0-9._]/g, '').slice(0, 30);
+}
+
+function cleanTitle(s) {
+  // eslint-disable-next-line no-control-regex
+  return String(s || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+function parseCookies(req) {
   const out = {};
-  for (const k of Object.keys(DEFAULT_SETTINGS)) out[k] = getSetting(k);
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
   return out;
 }
 
-// Seed: primeira figurinha de exemplo, COM o arquivo de vídeo incluído
-// em public/uploads/arreia-a-mao-na-minha-cara.mp4 (vai para o Git e para
-// o Render junto com o código). Duração 9,6s — trecho 0 a 9,5s.
-const seedCount = db.prepare('SELECT COUNT(*) AS n FROM stickers').get().n;
-if (seedCount === 0) {
-  const now = Date.now();
-  db.prepare(`INSERT INTO stickers
-    (title, creator_handle, category, framing, source_url, file_path, mime_type,
-     start_sec, end_sec, status, priority, priority_status, votes, plays, created_at, vote_ends_at, published_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 9.5, 'published', 0, 'none', 42, 128, ?, ?, ?)`)
-    .run(
-      'Arreia a mão na minha cara',
-      'mattheus_bueno',
-      'bordao',
-      'quadrado',
-      'https://archive.org/details/Memes-Em-Videos-Para-Edicoes',
-      'arreia-a-mao-na-minha-cara.mp4',
-      'video/mp4',
-      now,
-      now + 48 * 3600 * 1000,
-      now
-    );
-  console.log('[seed] Figurinha de exemplo criada: "Arreia a mão na minha cara" (com vídeo).');
-}
-// Migração: bancos criados antes dessa versão semearam a figurinha sem
-// arquivo. Se ela existir sem vídeo e o arquivo estiver presente no disco,
-// liga o arquivo a ela — assim o deploy antigo passa a tocar a figurinha.
-try {
-  const seedVideo = path.join(UPLOAD_DIR, 'arreia-a-mao-na-minha-cara.mp4');
-  if (fs.existsSync(seedVideo)) {
-    db.prepare(`UPDATE stickers SET file_path = 'arreia-a-mao-na-minha-cara.mp4', mime_type = 'video/mp4', end_sec = 9.5
-      WHERE title = 'Arreia a mão na minha cara' AND (file_path IS NULL OR file_path = '')`).run();
-  }
-} catch (e) { console.error('[migracao] ', e.message); }
-// Migração: figurinhas já publicadas sem data de publicação passam a
-// usar a data de criação (é o que aparece no card: DD/MM HH:MM).
-try {
-  db.prepare(`UPDATE stickers SET published_at = created_at
-    WHERE status = 'published' AND (published_at IS NULL OR published_at = 0)`).run();
-} catch (e) { console.error('[migracao] ', e.message); }
-
-const app = express();
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true }));
-app.use('/uploads', express.static(UPLOAD_DIR));
-app.use(express.static(path.join(__dirname, 'public')));
-
-const CATEGORIES = ['meme', 'bordao', 'novela', 'anime', 'futebol', 'bicho', 'trend', 'outro'];
-const FRAMINGS = ['quadrado', 'vertical', 'original'];
-
-function publicSticker(row) {
-  const now = Date.now();
-  return {
-    id: row.id,
-    title: row.title,
-    creatorHandle: row.creator_handle,
-    category: row.category,
-    framing: row.framing,
-    sourceUrl: row.source_url,
-    fileUrl: row.file_path ? `/uploads/${path.basename(row.file_path)}` : '',
-    mimeType: row.mime_type,
-    startSec: row.start_sec,
-    endSec: row.end_sec,
-    status: row.status,
-    priority: !!row.priority,
-    priorityStatus: row.priority_status,
-    votes: row.votes,
-    plays: row.plays,
-    shares: row.shares ?? 0,
-    channelPostUrl: row.channel_post_url || '',
-    publishedAt: row.published_at ?? null,
-    durationSec: Math.max(0, (row.end_sec || 0) - (row.start_sec || 0)),
-    createdAt: row.created_at,
-    voteEndsAt: row.vote_ends_at,
-    voteEndsInMs: Math.max(0, row.vote_ends_at - now),
+const buckets = new Map();
+function limiter(name, max, windowMs = 3600e3) {
+  return (req, res, next) => {
+    const key = `${name}:${req.ip}`;
+    const now = Date.now();
+    let b = buckets.get(key);
+    if (!b || b.reset < now) {
+      b = { n: 0, reset: now + windowMs };
+      buckets.set(key, b);
+    }
+    if (++b.n > max) {
+      return res.status(429).json({ error: 'Muitas tentativas. Tente de novo daqui a pouco.' });
+    }
+    next();
   };
 }
-function listStickers(status, sort) {
-  let order = 'votes DESC, created_at DESC';
-  if (sort === 'recent') order = 'created_at DESC';
-  if (sort === 'plays') order = 'plays DESC, votes DESC';
-  if (sort === 'votes') order = 'votes DESC, created_at DESC';
-  // Galeria só mostra figurinha com vídeo tocável: uma publicada sem
-  // arquivo nunca aparece como "Ver link original" — ela fica fora da
-  // galeria até o dono anexar o vídeo.
-  const where = status === 'published'
-    ? `status = ? AND file_path IS NOT NULL AND file_path != ''`
-    : `status = ?`;
-  const rows = db.prepare(`SELECT * FROM stickers WHERE ${where} ORDER BY ${order}`).all(status);
-  return rows.map(publicSticker);
-}
 
-// ---- API pública ----
-app.get('/api/settings', (req, res) => res.json(getAllSettings()));
+const ALLOWED_HOSTS = /(^|\.)(tiktok\.com|instagram\.com|youtube\.com|youtu\.be)$/i;
 
-app.get('/api/stickers', (req, res) => {
-  const status = req.query.status === 'voting' ? 'voting' : 'published';
-  res.json(listStickers(status, req.query.sort || 'votes'));
-});
+// ---------- App ----------
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '50kb' }));
 
-app.get('/api/stickers/:id', (req, res) => {
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  res.json(publicSticker(row));
+// Identificador anônimo de quem vota (cookie)
+app.use((req, res, next) => {
+  const c = parseCookies(req);
+  let vid = c.vid;
+  if (!vid || !/^[a-f0-9]{32}$/.test(vid)) {
+    vid = crypto.randomBytes(16).toString('hex');
+    res.setHeader('Set-Cookie', `vid=${vid}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`);
+  }
+  req.vid = crypto.createHash('sha256').update(vid).digest('hex');
+  next();
 });
 
 const upload = multer({
-  dest: UPLOAD_DIR,
-  limits: { fileSize: 100 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    if (file.mimetype && file.mimetype.startsWith('video/')) cb(null, true);
-    else cb(new Error('Envie um arquivo de vídeo (mp4, webm, mov).'));
-  },
+  storage: multer.diskStorage({
+    destination: TMP_DIR,
+    filename: (req, file, cb) => cb(null, crypto.randomBytes(8).toString('hex') + '.upload'),
+  }),
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 1 },
 });
 
-app.post('/api/stickers', upload.single('video'), (req, res) => {
+function votingSince() {
+  return Date.now() - VOTING_HOURS * 3600e3;
+}
+
+// ----- Informações gerais (categorias, contagem de votação aberta) -----
+app.get('/api/meta', (req, res) => {
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM stickers WHERE status = 'voting' AND created_at > ?").get(votingSince());
+  // Números reais, somados do banco (começam em zero e só crescem com o uso)
+  const posted = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(votes), 0) AS votes, COALESCE(SUM(plays), 0) AS plays FROM stickers WHERE status = 'posted'").get();
+  const all = db.prepare("SELECT COALESCE(SUM(votes), 0) AS votes, COALESCE(SUM(plays), 0) AS plays FROM stickers WHERE status != 'hidden'").get();
+  res.json({
+    categories: CATEGORIES,
+    openCount: n,
+    maxClip: MAX_CLIP_SECONDS,
+    maxZoom: MAX_ZOOM,
+    votingHours: VOTING_HOURS,
+    stats: { published: posted.n, votes: all.votes, plays: all.plays, open: n },
+  });
+});
+
+// ----- Passo 1: receber vídeo (arquivo ou link) -----
+app.post('/api/prepare', limiter('prepare', 30), upload.single('video'), async (req, res) => {
+  const id = crypto.randomBytes(8).toString('hex');
+  const norm = path.join(TMP_DIR, `${id}.mp4`);
+  let raw = null;
   try {
-    const b = req.body || {};
-    const title = String(b.title || '').trim().slice(0, 80);
-    const creatorHandle = String(b.creatorHandle || '').trim().replace(/^@/, '').slice(0, 40);
-    const category = CATEGORIES.includes(b.category) ? b.category : 'outro';
-    const framing = FRAMINGS.includes(b.framing) ? b.framing : 'quadrado';
-    const sourceUrl = String(b.sourceUrl || '').trim().slice(0, 500);
-    let startSec = parseFloat(b.startSec || '0') || 0;
-    let endSec = parseFloat(b.endSec || '0') || 0;
-    if (startSec < 0) startSec = 0;
-    if (endSec <= startSec) endSec = startSec + 3;
-    if (endSec - startSec > 10) endSec = startSec + 10; // trecho máximo: 10 segundos
-    if (endSec > 3600) endSec = 3600;
-    const priority = b.priority === 'true' || b.priority === true || b.priority === '1';
-    if (!title) return res.status(400).json({ error: 'Informe um título para a figurinha.' });
-    if (!creatorHandle) return res.status(400).json({ error: 'Informe seu @ (ex.: mattheus_bueno).' });
-    if (!req.file && !sourceUrl) {
-      return res.status(400).json({ error: 'Envie um vídeo OU cole o link do vídeo (TikTok / Reels / Shorts).' });
+    if (req.file) {
+      raw = req.file.path;
+    } else {
+      let url;
+      try {
+        url = new URL(String(req.body.link || '').trim());
+      } catch {
+        return res.status(400).json({ error: 'Esse link não parece válido.' });
+      }
+      if (!/^https?:$/.test(url.protocol) || !ALLOWED_HOSTS.test(url.hostname)) {
+        return res.status(400).json({ error: 'Por enquanto aceito links do TikTok, Instagram e YouTube.' });
+      }
+      const tpl = path.join(TMP_DIR, `${id}.dl.%(ext)s`);
+      try {
+        await run('yt-dlp', [
+          '--no-playlist', '--no-warnings', '--max-filesize', '100M', '--socket-timeout', '20',
+          '-f', 'bv*[height<=1080]+ba/b[height<=1080]/b',
+          '--merge-output-format', 'mp4',
+          '-o', tpl, '--', url.toString(),
+        ], 120000);
+      } catch (e) {
+        if (e.code === 'ENOENT') {
+          return res.status(501).json({ error: 'Download por link indisponível no momento. Suba o arquivo do vídeo.' });
+        }
+        console.error('[yt-dlp]', (e.stderr || e.message || '').toString().slice(0, 500));
+        return res.status(422).json({ error: 'Não consegui baixar esse link. Tente outro ou suba o arquivo do vídeo.' });
+      }
+      const found = fs.readdirSync(TMP_DIR).find((f) => f.startsWith(`${id}.dl.`));
+      if (!found) return res.status(422).json({ error: 'Não consegui baixar esse link.' });
+      raw = path.join(TMP_DIR, found);
     }
-    const now = Date.now();
-    const info = db.prepare(`INSERT INTO stickers
-      (title, creator_handle, category, framing, source_url, file_path, mime_type,
-       start_sec, end_sec, status, priority, priority_status, votes, plays, created_at, vote_ends_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'voting', ?, ?, 0, 0, ?, ?)`)
-      .run(
-        title, creatorHandle, category, framing, sourceUrl,
-        req.file ? req.file.filename : '', req.file ? req.file.mimetype : '',
-        startSec, endSec,
-        priority ? 1 : 0, priority ? 'pending' : 'none',
-        now, now + 48 * 3600 * 1000
-      );
-    const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(info.lastInsertRowid);
-    res.status(201).json(publicSticker(row));
+
+    try {
+      await enqueue(() => normalize(raw, norm));
+    } catch (e) {
+      console.error('[normalize]', (e.stderr || e.message || '').toString().slice(-500));
+      return res.status(422).json({ error: 'Esse arquivo não parece ser um vídeo válido.' });
+    }
+    const info = await probe(norm);
+    res.json({ id, ...info });
   } catch (e) {
     console.error(e);
-    res.status(400).json({ error: e.message || 'Não foi possível criar a figurinha.' });
+    res.status(500).json({ error: 'Algo deu errado ao carregar o vídeo.' });
+  } finally {
+    if (raw) fs.rm(raw, { force: true }, () => {});
   }
 });
 
-app.post('/api/stickers/:id/vote', (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const voterKey = String((req.body && req.body.voterKey) || '').trim();
-  if (!voterKey || voterKey.length < 8) return res.status(400).json({ error: 'voterKey inválido.' });
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  if (row.status !== 'voting') return res.status(400).json({ error: 'Essa figurinha não está mais em votação.' });
+app.get('/api/source/:id', (req, res) => {
+  if (!ID_RE.test(req.params.id)) return res.sendStatus(404);
+  const file = path.join(TMP_DIR, `${req.params.id}.mp4`);
+  if (!fs.existsSync(file)) return res.sendStatus(404);
+  res.sendFile(file);
+});
+
+// ----- Foco automático: sugere onde posicionar o recorte -----
+app.post('/api/autofocus', limiter('autofocus', 60), async (req, res) => {
+  const b = req.body || {};
+  const start = Number(b.start);
+  const duration = Number(b.duration);
+  const zoom = b.zoom === undefined ? 1 : Number(b.zoom);
+  if (!ID_RE.test(String(b.id)) || ![start, duration, zoom].every(Number.isFinite)
+      || start < 0 || duration < 1 || duration > MAX_CLIP_SECONDS || zoom < 1 || zoom > MAX_ZOOM) {
+    return res.status(400).json({ error: 'Pedido inválido.' });
+  }
+  const src = path.join(TMP_DIR, `${b.id}.mp4`);
+  if (!fs.existsSync(src)) return res.status(410).json({ error: 'O vídeo expirou. Carregue de novo.' });
   try {
-    db.prepare('INSERT INTO votes(sticker_id, voter_key, created_at) VALUES(?, ?, ?)').run(id, voterKey, Date.now());
-  } catch {
-    return res.status(409).json({ error: 'Você já votou nessa figurinha.', alreadyVoted: true });
+    const info = await probe(src);
+    const pos = await autoFocus(src, start, Math.min(duration, Math.max(1, info.duration - start)), zoom, info);
+    res.json(pos);
+  } catch (e) {
+    console.error('[autofocus]', (e.stderr || e.message || '').toString().slice(-300));
+    res.json({ x: 0.5, y: 0.5 });
   }
-  db.prepare('UPDATE stickers SET votes = votes + 1 WHERE id = ?').run(id);
-  const updated = db.prepare('SELECT * FROM stickers WHERE id = ?').get(id);
-  res.json(publicSticker(updated));
 });
 
-app.post('/api/stickers/:id/play', (req, res) => {
-  db.prepare('UPDATE stickers SET plays = plays + 1 WHERE id = ?').run(req.params.id);
+// ----- Passo 2: cortar, enquadrar e enviar pra votação -----
+app.post('/api/submit', limiter('submit', 15), async (req, res) => {
+  const { id, author } = req.body || {};
+  const title = cleanTitle((req.body || {}).title);
+  const category = CATEGORY_IDS.includes((req.body || {}).category) ? req.body.category : 'outro';
+  const b = req.body || {};
+  const start = Number(b.start);
+  const duration = Number(b.duration);
+  const mode = b.mode === 'fit' ? 'fit' : 'fill';
+  const zoom = b.zoom === undefined ? 1 : Number(b.zoom);
+  const fx = Number(b.x === undefined ? (b.offset ?? 0.5) : b.x);
+  const fy = Number(b.y === undefined ? (b.offset ?? 0.5) : b.y);
+  if (!ID_RE.test(String(id))) return res.status(400).json({ error: 'Vídeo inválido.' });
+  if (title.length < 2) return res.status(400).json({ error: 'Dê um título pra figurinha.' });
+  const src = path.join(TMP_DIR, `${id}.mp4`);
+  if (!fs.existsSync(src)) return res.status(410).json({ error: 'O vídeo expirou. Carregue de novo.' });
+  if (![start, duration, zoom, fx, fy].every(Number.isFinite)
+      || start < 0 || duration < 1 || duration > MAX_CLIP_SECONDS
+      || zoom < 1 || zoom > MAX_ZOOM || fx < 0 || fx > 1 || fy < 0 || fy > 1) {
+    return res.status(400).json({ error: 'Corte inválido.' });
+  }
+
+  try {
+    const info = await probe(src);
+    if (start + duration > info.duration + 0.2) {
+      return res.status(400).json({ error: 'O trecho passa do fim do vídeo.' });
+    }
+    const sid = crypto.randomBytes(6).toString('hex');
+    const vf = buildVf({ mode, zoom, x: fx, y: fy });
+    const ss = start.toFixed(2);
+    const t = duration.toFixed(2);
+    const mp4 = path.join(OUT_DIR, `${sid}.mp4`);
+    const webp = path.join(OUT_DIR, `${sid}.webp`);
+    const jpg = path.join(OUT_DIR, `${sid}.jpg`);
+
+    let hasWebp = 0;
+    await enqueue(async () => {
+      // Clipe quadrado com som (é o que as pessoas ouvem e votam)
+      await run('ffmpeg', [
+        '-y', '-ss', ss, '-t', t, '-i', src, '-vf', `${vf},fps=30`,
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '27', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-movflags', '+faststart', mp4,
+      ], 180000);
+      // Capa
+      await run('ffmpeg', [
+        '-y', '-ss', (start + Math.min(0.5, duration / 2)).toFixed(2), '-i', src,
+        '-vf', vf, '-frames:v', '1', '-q:v', '4', jpg,
+      ], 60000);
+      // WebP animado (sem som), tentando ficar abaixo de 500 KB
+      try {
+        for (const q of [60, 45, 30, 20]) {
+          await run('ffmpeg', [
+            '-y', '-ss', ss, '-t', t, '-i', src, '-vf', `${vf},fps=12`,
+            '-an', '-c:v', 'libwebp', '-loop', '0', '-q:v', String(q), '-compression_level', '6', webp,
+          ], 180000);
+          hasWebp = 1;
+          if (fs.statSync(webp).size <= 500 * 1024) break;
+        }
+      } catch (e) {
+        console.error('[webp]', (e.stderr || e.message || '').toString().slice(-300));
+        fs.rmSync(webp, { force: true });
+        hasWebp = 0;
+      }
+    });
+
+    db.prepare('INSERT INTO stickers (id, author, title, category, has_webp, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(sid, cleanAuthor(author), title, category, hasWebp, Date.now());
+    res.json({ id: sid, mp4: `/media/${sid}.mp4`, thumb: `/media/${sid}.jpg` });
+  } catch (e) {
+    console.error('[submit]', (e.stderr || e.message || '').toString().slice(-500));
+    res.status(500).json({ error: 'Não consegui criar a figurinha. Tente outro trecho.' });
+  }
+});
+
+// ----- Listas públicas -----
+function toJson(r, votedSet) {
+  const endsAt = r.created_at + VOTING_HOURS * 3600e3;
+  return {
+    id: r.id,
+    title: r.title,
+    category: r.category,
+    author: r.author,
+    votes: r.votes,
+    plays: r.plays,
+    status: r.status,
+    createdAt: r.created_at,
+    endsAt,
+    open: r.status === 'voting' && Date.now() < endsAt,
+    mp4: `/media/${r.id}.mp4`,
+    thumb: `/media/${r.id}.jpg`,
+    webp: r.has_webp ? `/media/${r.id}.webp` : null,
+    voted: votedSet ? votedSet.has(r.id) : false,
+  };
+}
+
+// Votação: figurinhas ainda dentro do prazo
+app.get('/api/stickers', (req, res) => {
+  const rows = db.prepare(
+    "SELECT * FROM stickers WHERE status = 'voting' AND created_at > ? ORDER BY votes DESC, created_at DESC LIMIT 200"
+  ).all(votingSince());
+  const voted = new Set(
+    db.prepare('SELECT sticker_id FROM votes WHERE voter = ?').all(req.vid).map((v) => v.sticker_id)
+  );
+  res.json({ votingHours: VOTING_HOURS, stickers: rows.map((r) => toJson(r, voted)) });
+});
+
+// Galeria: figurinhas já postadas no canal
+const GALLERY_ORDER = {
+  top: 'votes DESC, created_at DESC',
+  new: 'created_at DESC',
+  plays: 'plays DESC, created_at DESC',
+};
+app.get('/api/gallery', (req, res) => {
+  const order = GALLERY_ORDER[req.query.sort] || GALLERY_ORDER.top;
+  const where = ["status = 'posted'"];
+  const params = [];
+  if (CATEGORY_IDS.includes(req.query.category)) {
+    where.push('category = ?');
+    params.push(req.query.category);
+  }
+  const q = String(req.query.q || '').trim().slice(0, 60);
+  if (q) {
+    const like = `%${q.replace(/[%_\\]/g, (m) => '\\' + m)}%`;
+    where.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\')");
+    params.push(like, like);
+  }
+  const rows = db.prepare(`SELECT * FROM stickers WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT 200`).all(...params);
+  res.json({ stickers: rows.map((r) => toJson(r)) });
+});
+
+app.post('/api/play/:id', limiter('play', 300), (req, res) => {
+  if (!ID_RE.test(req.params.id)) return res.sendStatus(404);
+  db.prepare("UPDATE stickers SET plays = plays + 1 WHERE id = ? AND status != 'hidden'").run(req.params.id);
   res.json({ ok: true });
 });
 
-app.post('/api/stickers/:id/share', (req, res) => {
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  db.prepare('UPDATE stickers SET shares = shares + 1 WHERE id = ?').run(req.params.id);
-  res.json(publicSticker(db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id)));
+app.post('/api/vote/:id', limiter('vote', 200), (req, res) => {
+  if (!ID_RE.test(req.params.id)) return res.sendStatus(404);
+  const r = db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id);
+  if (!r) return res.status(404).json({ error: 'Figurinha não encontrada.' });
+  if (!toJson(r).open) return res.status(410).json({ error: 'A votação dessa figurinha já acabou.' });
+  try {
+    db.prepare('INSERT INTO votes (sticker_id, voter, created_at) VALUES (?, ?, ?)')
+      .run(r.id, req.vid, Date.now());
+  } catch {
+    return res.status(409).json({ error: 'Você já votou nessa.', votes: r.votes });
+  }
+  db.prepare('UPDATE stickers SET votes = votes + 1 WHERE id = ?').run(r.id);
+  res.json({ votes: r.votes + 1 });
 });
 
-app.post('/api/stickers/:id/request-priority', (req, res) => {
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  db.prepare("UPDATE stickers SET priority = 1, priority_status = 'pending' WHERE id = ?").run(req.params.id);
-  res.json(publicSticker(db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id)));
-});
+// ----- Admin -----
+const sessions = new Set();
 
-// ---- Painel do dono (PIN via env OWNER_PIN) ----
-const ownerTokens = new Set();
-function requireOwner(req, res, next) {
-  const token = req.headers['x-owner-token'];
-  if (token && ownerTokens.has(token)) return next();
-  return res.status(401).json({ error: 'Acesso do dono necessário. Faça login com o PIN.' });
+function requireAdmin(req, res, next) {
+  const tok = parseCookies(req).adm;
+  if (tok && sessions.has(tok)) return next();
+  res.status(401).json({ error: 'Não autorizado.' });
 }
-app.post('/api/owner/login', (req, res) => {
-  if (String((req.body && req.body.pin) || '') === OWNER_PIN) {
-    const token = crypto.randomBytes(24).toString('hex');
-    ownerTokens.add(token);
-    return res.json({ token });
-  }
-  return res.status(401).json({ error: 'PIN incorreto.' });
-});
-app.get('/api/owner/stickers', requireOwner, (req, res) => {
-  const rows = db.prepare('SELECT * FROM stickers ORDER BY created_at DESC').all();
-  res.json(rows.map(publicSticker));
-});
-app.post('/api/owner/stickers/:id/moderate', requireOwner, (req, res) => {
-  const decision = String((req.body && req.body.decision) || '');
-  const id = parseInt(req.params.id, 10);
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  if (decision === 'publicar') {
-    db.prepare(`UPDATE stickers SET status = 'published',
-      published_at = COALESCE(NULLIF(published_at, 0), ?) WHERE id = ?`).run(Date.now(), id);
-  } else if (decision === 'rejeitar') {
-    db.prepare("UPDATE stickers SET status = 'rejected' WHERE id = ?").run(id);
-  } else if (decision === 'confirmarPrioridade') {
-    db.prepare("UPDATE stickers SET priority_status = 'confirmed' WHERE id = ?").run(id);
-  } else if (decision === 'excluir') {
-    if (row.file_path) { try { fs.unlinkSync(path.join(UPLOAD_DIR, path.basename(row.file_path))); } catch {} }
-    db.prepare('DELETE FROM votes WHERE sticker_id = ?').run(id);
-    db.prepare('DELETE FROM stickers WHERE id = ?').run(id);
-    return res.json({ ok: true, deleted: true });
-  } else {
-    return res.status(400).json({ error: 'Decisão inválida. Use: publicar, rejeitar, confirmarPrioridade ou excluir.' });
-  }
-  res.json(publicSticker(db.prepare('SELECT * FROM stickers WHERE id = ?').get(id)));
-});
-app.post('/api/owner/stickers/:id/channel-link', requireOwner, (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  const url = String((req.body && req.body.channelPostUrl) || '').trim().slice(0, 500);
-  // Link da postagem no canal: aceita vazio (limpa o link) ou um link
-  // de post do canal do WhatsApp. Não há API para postar sozinho: o
-  // dono posta o vídeo no canal pelo celular e cola aqui o link da postagem.
-  if (url && !url.startsWith('https://whatsapp.com/channel/') && !url.startsWith('https://www.whatsapp.com/channel/')) {
-    return res.status(400).json({ error: 'Cole o link da postagem no canal do WhatsApp (começa com https://whatsapp.com/channel/).' });
-  }
-  db.prepare('UPDATE stickers SET channel_post_url = ? WHERE id = ?').run(url, id);
-  res.json(publicSticker(db.prepare('SELECT * FROM stickers WHERE id = ?').get(id)));
-});
-app.post('/api/owner/settings', requireOwner, (req, res) => {
-  const b = req.body || {};
-  for (const k of ['channelUrl', 'instagramHandle', 'priorityPrice', 'pixKey', 'siteName']) {
-    if (typeof b[k] === 'string') setSetting(k, b[k].slice(0, 500));
-  }
-  res.json(getAllSettings());
-});
-app.post('/api/owner/stickers/:id/attach', requireOwner, upload.single('video'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Envie um arquivo de vídeo.' });
-  const row = db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'Figurinha não encontrada.' });
-  if (row.file_path) { try { fs.unlinkSync(path.join(UPLOAD_DIR, path.basename(row.file_path))); } catch {} }
-  db.prepare('UPDATE stickers SET file_path = ?, mime_type = ? WHERE id = ?')
-    .run(req.file.filename, req.file.mimetype, req.params.id);
-  res.json(publicSticker(db.prepare('SELECT * FROM stickers WHERE id = ?').get(req.params.id)));
+
+app.post('/api/admin/login', limiter('login', 10, 15 * 60e3), (req, res) => {
+  const given = Buffer.from(String((req.body || {}).password || ''));
+  const real = Buffer.from(ADMIN_PASSWORD);
+  const ok = given.length === real.length && crypto.timingSafeEqual(given, real);
+  if (!ok) return res.status(401).json({ error: 'Senha incorreta.' });
+  const tok = crypto.randomBytes(24).toString('hex');
+  sessions.add(tok);
+  res.setHeader('Set-Cookie', `adm=${tok}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`);
+  res.json({ ok: true });
 });
 
-app.get('/api/health', (req, res) => res.json({ ok: true, site: getSetting('siteName') }));
-
-app.listen(PORT, () => {
-  console.log(`Figurinhas Sonoras no ar em http://localhost:${PORT}`);
-  console.log(`Banco: ${DB_PATH}`);
-  console.log(`PIN do dono: definido via OWNER_PIN (troque antes de publicar se ainda for o padrão)`);
+app.get('/api/admin/stickers', requireAdmin, (req, res) => {
+  const rows = db.prepare('SELECT * FROM stickers ORDER BY votes DESC, created_at DESC').all();
+  res.json({ votingHours: VOTING_HOURS, stickers: rows.map((r) => toJson(r)) });
 });
+
+app.post('/api/admin/:id/status', requireAdmin, (req, res) => {
+  const status = (req.body || {}).status;
+  if (!ID_RE.test(req.params.id) || !['voting', 'posted', 'hidden'].includes(status)) {
+    return res.status(400).json({ error: 'Pedido inválido.' });
+  }
+  db.prepare('UPDATE stickers SET status = ? WHERE id = ?').run(status, req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/:id/edit', requireAdmin, (req, res) => {
+  const title = cleanTitle((req.body || {}).title);
+  const category = (req.body || {}).category;
+  if (!ID_RE.test(req.params.id) || title.length < 2 || !CATEGORY_IDS.includes(category)) {
+    return res.status(400).json({ error: 'Pedido inválido.' });
+  }
+  db.prepare('UPDATE stickers SET title = ?, category = ? WHERE id = ?').run(title, category, req.params.id);
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/:id', requireAdmin, (req, res) => {
+  if (!ID_RE.test(req.params.id)) return res.sendStatus(404);
+  db.prepare('DELETE FROM votes WHERE sticker_id = ?').run(req.params.id);
+  db.prepare('DELETE FROM stickers WHERE id = ?').run(req.params.id);
+  for (const ext of ['mp4', 'webp', 'jpg']) fs.rmSync(path.join(OUT_DIR, `${req.params.id}.${ext}`), { force: true });
+  res.json({ ok: true });
+});
+
+// ----- Arquivos -----
+app.use('/media', express.static(OUT_DIR, { maxAge: '1h' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+// Erros (ex.: arquivo grande demais)
+app.use((err, req, res, next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: `O vídeo é grande demais (máximo ${MAX_UPLOAD_MB} MB).` });
+  }
+  console.error(err);
+  res.status(500).json({ error: 'Erro inesperado.' });
+});
+
+// Limpeza dos vídeos temporários (mais de 2h)
+setInterval(() => {
+  const limit = Date.now() - 2 * 3600e3;
+  for (const f of fs.readdirSync(TMP_DIR)) {
+    const p = path.join(TMP_DIR, f);
+    try {
+      if (fs.statSync(p).mtimeMs < limit) fs.rmSync(p, { force: true });
+    } catch { /* ignora */ }
+  }
+}, 15 * 60e3).unref();
+
+app.listen(PORT, () => console.log(`Figurinhas rodando em http://localhost:${PORT}`));

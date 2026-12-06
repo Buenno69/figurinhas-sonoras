@@ -1,233 +1,80 @@
 <!doctype html>
 <html lang="pt-BR">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Figurinhas Sonoras — Figurinhas com som para WhatsApp</title>
-<meta name="description" content="O canal de figurinhas com som do WhatsApp. Ouça as mais compartilhadas, vote nas próximas e crie a sua.">
-<link rel="stylesheet" href="/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Figurinhas Sonoras — figurinhas com som para WhatsApp</title>
+  <meta name="description" content="Figurinhas com som todos os dias. Ouça, vote nas próximas e crie a sua.">
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
 </head>
 <body>
-<header class="topo">
-  <a class="marca" href="#inicio">
-    <span class="logo" aria-hidden="true">
-      <svg viewBox="0 0 64 64" width="48" height="48"><circle cx="32" cy="32" r="30" fill="#22c55e"/><circle cx="32" cy="32" r="22" fill="#16a34a"/><path d="M20 26h8l10-8v28l-10-8h-8z" fill="#fff"/><path d="M44 24c3 2 3 14 0 16M48 20c5 3 5 21 0 24" stroke="#facc15" stroke-width="3" fill="none" stroke-linecap="round"/></svg>
-    </span>
-    <span class="marca-texto">
-      <strong>Figurinhas Sonoras</strong>
-      <small>figurinhas com som no WhatsApp</small>
-    </span>
-  </a>
-  <nav class="acoes-topo">
-    <a id="btnCanal" class="btn verde" href="https://whatsapp.com/channel/0029Vb9WRbGFCCoSPksdaJ28" target="_blank" rel="noopener">Entrar no canal</a>
-    <a id="btnInsta" class="btn outline" href="https://www.instagram.com/mattheus_bueno/" target="_blank" rel="noopener">Instagram</a>
-  </nav>
-</header>
+  <header id="top"></header>
+  <main>
+    <div id="nav"></div>
 
-<main>
-  <section class="abas" role="tablist" aria-label="Navegação do site">
-    <button data-aba="inicio" class="aba ativa">Início</button>
-    <button data-aba="criar" class="aba">Criar figurinha</button>
-    <button data-aba="prioritaria" class="aba">Fila prioritária <span class="preco">R$ 1,99</span></button>
-    <button data-aba="painel" class="aba">Painel do dono</button>
-  </section>
+    <div class="stats" id="stats">
+      <div class="stat"><b data-k="published">–</b><span>figurinhas publicadas</span></div>
+      <div class="stat"><b data-k="votes">–</b><span>votos da comunidade</span></div>
+      <div class="stat"><b data-k="plays">–</b><span>vezes ouvidas</span></div>
+      <div class="stat"><b data-k="open">–</b><span>em votação agora</span></div>
+    </div>
 
-  <!-- ============ INÍCIO ============ -->
-  <section id="aba-inicio" class="painel-aba">
-    <section class="hero">
-      <div class="hero-logo" aria-hidden="true">
-        <svg viewBox="0 0 64 64" width="96" height="96"><circle cx="32" cy="32" r="30" fill="#22c55e"/><circle cx="32" cy="32" r="22" fill="#16a34a"/><path d="M20 26h8l10-8v28l-10-8h-8z" fill="#fff"/><path d="M44 24c3 2 3 14 0 16M48 20c5 3 5 21 0 24" stroke="#facc15" stroke-width="3" fill="none" stroke-linecap="round"/></svg>
-      </div>
-      <div class="hero-texto">
-        <p class="hero-selo">🔊 O canal de figurinhas com som</p>
-        <h1>Figurinhas Sonoras</h1>
-        <p class="hero-sub">Memes, bordões, novelas, futebol e trends do TikTok — com som, todos os dias, direto no seu WhatsApp.</p>
-        <div class="hero-botoes">
-          <a id="btnCanalHero" class="btn verde grande" href="https://whatsapp.com/channel/0029Vb9WRbGFCCoSPksdaJ28" target="_blank" rel="noopener">Entrar no canal do WhatsApp</a>
-          <button class="btn amarelo grande" data-ir-aba="criar" type="button">Criar minha figurinha</button>
-        </div>
-        <div class="stats">
-          <div class="stat"><strong id="statPublicadas">–</strong><span>figurinhas publicadas</span></div>
-          <div class="stat"><strong id="statVotos">–</strong><span>votos na comunidade</span></div>
-          <div class="stat"><strong id="statPlays">–</strong><span>vezes ouvidas</span></div>
-          <div class="stat"><strong id="statVotacao">–</strong><span>em votação agora</span></div>
-        </div>
-      </div>
-    </section>
+    <div class="toolbar">
+      <input type="search" id="q" placeholder="Buscar figurinha…" autocomplete="off">
+      <select id="cat"></select>
+      <select id="sort">
+        <option value="top">Mais votadas</option>
+        <option value="new">Mais recentes</option>
+        <option value="plays">Mais ouvidas</option>
+      </select>
+    </div>
 
-    <section class="secao" aria-labelledby="titulo-top">
-      <h2 id="titulo-top">🏆 Mais compartilhadas <span class="subtitulo">as mais votadas e ouvidas do canal</span></h2>
-      <div id="topLista" class="grade top"></div>
-      <p id="topVazio" class="vazio" hidden>Ainda não há figurinhas publicadas. A primeira pode ser a sua!</p>
-    </section>
+    <div id="msg" class="msg err hidden"></div>
+    <div class="grid" id="grid"></div>
+    <div class="empty hidden" id="empty">
+      Ainda não tem figurinha na galeria. <a href="votar.html">Vote nas que estão em votação</a> ou <a href="criar.html">crie a sua</a>.
+    </div>
 
-    <section class="secao" aria-labelledby="titulo-galeria">
-      <h2 id="titulo-galeria">🎭 Galeria <span class="subtitulo">todas as figurinhas do canal — toque pra ouvir</span></h2>
-      <div class="filtros">
-        <input id="busca" type="search" placeholder="Buscar figurinha ou @...">
-        <select id="ordenar" aria-label="Ordenar">
-          <option value="votes">Mais votadas</option>
-          <option value="recent">Mais recentes</option>
-          <option value="plays">Mais ouvidas</option>
-        </select>
-      </div>
-      <div class="chips" id="chipsCategoria" role="group" aria-label="Categorias">
-        <button type="button" class="chip ativa" data-cat="">Todas</button>
-        <button type="button" class="chip" data-cat="meme">Meme</button>
-        <button type="button" class="chip" data-cat="bordao">Bordão</button>
-        <button type="button" class="chip" data-cat="novela">Novela</button>
-        <button type="button" class="chip" data-cat="anime">Anime</button>
-        <button type="button" class="chip" data-cat="futebol">Futebol</button>
-        <button type="button" class="chip" data-cat="bicho">Bicho</button>
-        <button type="button" class="chip" data-cat="trend">Trend</button>
-        <button type="button" class="chip" data-cat="outro">Outro</button>
-      </div>
-      <div id="galeria" class="grade"></div>
-      <p id="galeriaVazia" class="vazio" hidden>Nenhuma figurinha publicada ainda. Seja o primeiro a criar uma!</p>
-    </section>
-
-    <section class="secao votacao-secao" aria-labelledby="titulo-votacao">
-      <h2 id="titulo-votacao">🗳️ Em votação agora <span class="badge" id="contVotacao"></span> <span class="subtitulo">48 horas para escolher as próximas do canal</span></h2>
-      <p class="explica">As figurinhas enviadas ficam <strong>48 horas em votação</strong>. As mais votadas saem no canal do WhatsApp com o som e com o @ de quem criou. Um voto por pessoa, por figurinha.</p>
-      <div id="votacao" class="grade"></div>
-      <p id="votacaoVazia" class="vazio" hidden>Nenhuma figurinha em votação no momento. <button class="link" data-ir-aba="criar" type="button">Envie a primeira!</button></p>
-    </section>
-
-    <section class="como">
+    <section class="panel" style="margin-top:24px">
       <h2>Como funciona</h2>
       <ol>
         <li>Copie o link de um vídeo do TikTok, do Instagram (Reels) ou do YouTube (Shorts).</li>
-        <li>Cole em <strong>Criar figurinha</strong>, escolha o trecho (até 10s) e o enquadramento.</li>
+        <li>Cole em <b>Criar figurinha</b>, escolha o trecho (até 10s) e o enquadramento.</li>
         <li>Envie: a comunidade vota por 48 horas e as mais votadas saem no canal com o som e com o seu @.</li>
-        <li>Quer furar a fila? Use a <strong>fila prioritária</strong> por <span class="preco">R$ 1,99</span> via Pix.</li>
       </ol>
     </section>
-  </section>
+  </main>
+  <footer id="foot"></footer>
+  <script src="layout.js"></script>
+  <script>
+    let timer = null;
+    // Números reais vindos do servidor (somados do banco de dados)
+    metaPromise.then((m) => {
+      const s = m.stats || {};
+      document.querySelectorAll('#stats [data-k]').forEach((n) => {
+        n.textContent = Number(s[n.dataset.k] || 0).toLocaleString('pt-BR');
+      });
+    });
+    fillCategories($('#cat'), 'Todas as categorias').then(load);
+    $('#cat').onchange = load;
+    $('#sort').onchange = load;
+    $('#q').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
 
-  <!-- ============ CRIAR ============ -->
-  <section id="aba-criar" class="painel-aba" hidden>
-    <h2 class="titulo-pagina">Criar figurinha</h2>
-    <p class="explica">Manda o vídeo e a galera vota. Se for uma das mais votadas em 48h, ela sai no canal com som e com o seu @.</p>
-    <form id="formCriar" class="form">
-      <label>Título da figurinha <input name="title" required maxlength="80" placeholder="Ex.: Arreia a mão na minha cara"></label>
-      <label>Seu @ (Instagram ou nome) <input name="creatorHandle" required maxlength="40" placeholder="mattheus_bueno"></label>
-      <label>Categoria
-        <select name="category">
-          <option value="meme">Meme</option><option value="bordao">Bordão</option><option value="novela">Novela</option><option value="anime">Anime</option>
-          <option value="futebol">Futebol</option><option value="bicho">Bicho</option><option value="trend">Trend</option><option value="outro">Outro</option>
-        </select>
-      </label>
-      <label>Link do vídeo (TikTok, Reels ou Shorts) <input name="sourceUrl" type="url" placeholder="https://www.tiktok.com/..."></label>
-      <label>Ou envie o arquivo de vídeo <input name="video" type="file" accept="video/*"></label>
-      <p class="ajuda">Envie o vídeo <strong>ou</strong> cole o link. Se colar só o link, o dono baixa o vídeo e anexa antes de publicar. O trecho da figurinha tem no máximo 10 segundos.</p>
-      <div class="linha linha-2">
-        <label>Início (segundos) <input name="startSec" type="number" min="0" step="0.5" value="0"></label>
-        <label>Fim (segundos) <input name="endSec" type="number" min="0" step="0.5" value="8"></label>
-      </div>
-      <fieldset class="enquadramento">
-        <legend>Enquadramento — como o vídeo vai aparecer</legend>
-        <p class="ajuda">Toque numa opção para escolher o formato da figurinha.</p>
-        <div class="framing-opcoes">
-          <label class="framing-card selecionado">
-            <input type="radio" name="framing" value="quadrado" checked>
-            <span class="framing-prev quadrado" aria-hidden="true"><span class="framing-play">▶</span></span>
-            <strong>Quadrado</strong>
-            <small>1:1 · o formato clássico da figurinha do WhatsApp</small>
-            <span class="framing-check" aria-hidden="true">✓</span>
-          </label>
-          <label class="framing-card">
-            <input type="radio" name="framing" value="vertical">
-            <span class="framing-prev vertical" aria-hidden="true"><span class="framing-play">▶</span></span>
-            <strong>Vertical</strong>
-            <small>9:16 · vídeo de celular, em pé</small>
-            <span class="framing-check" aria-hidden="true">✓</span>
-          </label>
-          <label class="framing-card">
-            <input type="radio" name="framing" value="original">
-            <span class="framing-prev original" aria-hidden="true"><span class="framing-play">▶</span></span>
-            <strong>Original</strong>
-            <small>↔ mantém o formato do vídeo como ele é</small>
-            <span class="framing-check" aria-hidden="true">✓</span>
-          </label>
-        </div>
-      </fieldset>
-      <div class="prioridade-box" id="prioridadeBox">
-        <div class="prioridade-topo">
-          <span class="prioridade-selo">⚡ Fila prioritária</span>
-          <strong class="preco-grande"><span class="preco">R$ 1,99</span> <span class="preco-via">via Pix</span></strong>
-        </div>
-        <p><strong>Não quer esperar a votação de 48h?</strong> Pague <span class="preco">R$ 1,99</span> via Pix e sua figurinha sai no canal <strong>no mesmo dia</strong>, sem depender dos votos.</p>
-        <ol class="passos">
-          <li><strong>1.</strong> Copie a chave Pix abaixo e pague <span class="preco">R$ 1,99</span>.</li>
-          <li><strong>2.</strong> Marque a opção “Quero a fila prioritária” aqui embaixo.</li>
-          <li><strong>3.</strong> Envie a figurinha. O dono confirma o pagamento no painel e publica no mesmo dia.</li>
-        </ol>
-        <p class="pix-linha">Chave Pix: <code id="pixKeyCriar"></code>
-          <button class="btn outline btn-copiar-pix" type="button" data-copiar-pix="criar">Copiar chave Pix</button>
-          <span class="msg" id="msgPixCriar"></span>
-        </p>
-        <label class="prioridade-toggle">
-          <input name="priority" type="checkbox" id="checkPrioridade">
-          <span class="toggle-visual" aria-hidden="true"></span>
-          <span class="prioridade-toggle-texto"><strong>Quero a fila prioritária</strong><small>Sai no canal no mesmo dia · <span class="preco">R$ 1,99</span> via Pix</small></span>
-        </label>
-        <button class="link" type="button" data-ir-aba="prioritaria">Ver como funciona a fila prioritária →</button>
-      </div>
-      <button class="btn verde grande" type="submit">Enviar para votação</button>
-      <p id="msgCriar" class="msg"></p>
-    </form>
-  </section>
-
-  <!-- ============ FILA PRIORITÁRIA ============ -->
-  <section id="aba-prioritaria" class="painel-aba" hidden>
-    <h2 class="titulo-pagina">Fila prioritária — <span class="preco">R$ 1,99</span></h2>
-    <p class="explica"><strong>Não quer esperar a votação de 48h?</strong> Pague <span class="preco">R$ 1,99</span> via Pix e sua figurinha entra na fila prioritária para sair no canal <strong>no mesmo dia</strong>, sem depender dos votos.</p>
-    <div class="prioridade-box">
-      <h3>Como funciona a fila prioritária</h3>
-      <ol class="passos">
-        <li><strong>1.</strong> Copie a chave Pix abaixo e pague <span class="preco">R$ 1,99</span>.</li>
-        <li><strong>2.</strong> Crie a figurinha marcando a opção “Quero a fila prioritária” no formulário de criar.</li>
-        <li><strong>3.</strong> Envie. O dono confirma o pagamento no painel e publica a figurinha no canal no mesmo dia.</li>
-      </ol>
-      <p class="pix-linha">Chave Pix (e-mail): <code id="pixKey">charutinhoxd6@gmail.com</code>
-        <button class="btn outline btn-copiar-pix" id="btnCopiarPix" type="button" data-copiar-pix="aba">Copiar chave Pix</button>
-        <span id="msgPix" class="msg"></span>
-      </p>
-      <p class="ajuda">A fila prioritária é opcional e paga. Criar e votar continua grátis — só quem quer furar a fila paga.</p>
-      <button class="btn verde grande" type="button" data-ir-aba="criar">Criar figurinha com prioridade →</button>
-    </div>
-    <h3>Na fila prioritária agora</h3>
-    <div id="listaPrioritaria" class="grade"></div>
-  </section>
-
-  <!-- ============ PAINEL DO DONO ============ -->
-  <section id="aba-painel" class="painel-aba" hidden>
-    <div id="loginDono">
-      <h2 class="titulo-pagina">Painel do dono</h2>
-      <p>Área só do dono do canal. Digite o PIN definido na variável de ambiente <code>OWNER_PIN</code> no Render.</p>
-      <form id="formLogin" class="form">
-        <label>PIN <input name="pin" type="password" required autocomplete="current-password"></label>
-        <button class="btn verde" type="submit">Entrar</button>
-        <p id="msgLogin" class="msg"></p>
-      </form>
-    </div>
-    <div id="areaDono" hidden>
-      <h2 class="titulo-pagina">Painel do dono</h2>
-      <h3>Configurações</h3>
-      <form id="formConfig" class="form">
-        <label>Link do canal do WhatsApp <input name="channelUrl"></label>
-        <label>Instagram (@ sem @) <input name="instagramHandle"></label>
-        <label>Preço da fila prioritária <input name="priorityPrice"></label>
-        <label>Chave Pix <input name="pixKey"></label>
-        <button class="btn verde" type="submit">Salvar configurações</button>
-        <p id="msgConfig" class="msg"></p>
-      </form>
-      <h3>Todas as figurinhas</h3>
-      <div id="listaDono" class="grade"></div>
-    </div>
-  </section>
-</main>
-<footer><p>Figurinhas Sonoras — figurinhas com som para WhatsApp. Siga o canal e ative as notificações.</p></footer>
-<script src="/app.js"></script>
+    async function load() {
+      const p = new URLSearchParams({ sort: $('#sort').value, category: $('#cat').value, q: $('#q').value });
+      try {
+        const d = await api('/api/gallery?' + p);
+        const grid = $('#grid');
+        grid.innerHTML = '';
+        for (const s of d.stickers) grid.append(stickerCard(s));
+        $('#empty').classList.toggle('hidden', d.stickers.length > 0);
+        $('#msg').classList.add('hidden');
+      } catch (e) {
+        $('#msg').textContent = e.message;
+        $('#msg').classList.remove('hidden');
+      }
+    }
+  </script>
 </body>
 </html>
