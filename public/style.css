@@ -1,0 +1,29 @@
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#0b0f14;color:#e8eef4}
+.topo{display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:18px 20px;background:#101820;border-bottom:1px solid #1f2b36}
+.topo h1{margin:0;font-size:26px}.sub{margin:2px 0 0;color:#9fb0be}
+.acoes-topo{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-block;padding:10px 16px;border-radius:10px;border:1px solid #2a3947;background:#1a2631;color:#e8eef4;text-decoration:none;cursor:pointer;font-size:15px}
+.btn.verde{background:#22c55e;border-color:#22c55e;color:#06210f;font-weight:700}
+.btn.outline{background:transparent}
+.btn.grande{width:100%;padding:13px;font-size:17px}
+main{max-width:1020px;margin:0 auto;padding:18px}
+.abas{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.aba{padding:10px 14px;border-radius:999px;border:1px solid #2a3947;background:#141d26;color:#e8eef4;cursor:pointer}
+.aba.ativa{background:#22c55e;color:#06210f;font-weight:700;border-color:#22c55e}
+.badge{background:#facc15;color:#111;border-radius:999px;padding:1px 7px;font-size:12px}
+.filtros{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.filtros input,.filtros select,.form input,.form select{padding:10px;border-radius:10px;border:1px solid #2a3947;background:#141d26;color:#e8eef4}
+.filtros input{flex:1;min-width:180px}
+.grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
+.card{background:#141d26;border:1px solid #24313d;border-radius:14px;padding:14px}
+.card h3{margin:0 0 6px;font-size:17px}.card p{margin:4px 0;color:#b9c7d2;font-size:14px}
+.card video{width:100%;border-radius:10px;background:#000;max-height:260px}
+.tag{display:inline-block;background:#1f2b36;border-radius:999px;padding:2px 9px;font-size:12px;margin-right:6px}
+.preco{color:#facc15;font-weight:700}.msg{color:#7ee2a8}.erro{color:#ff9a9a}
+.form{display:grid;gap:12px;max-width:620px}.form label{display:grid;gap:6px;font-weight:600}
+.linha{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.check{display:flex;gap:8px;align-items:center;font-weight:400}
+.ajuda,.explica{color:#b9c7d2}.vazio{color:#9fb0be}
+.como{background:#101820;border:1px solid #1f2b36;border-radius:14px;padding:16px 20px;margin-top:22px}
+footer{text-align:center;color:#7d8f9e;padding:20px}
+@media(max-width:600px){.linha{grid-template-columns:1fr}.topo h1{font-size:22px}}
